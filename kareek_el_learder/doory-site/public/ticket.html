@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>تذكرة الدور</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600&display=swap">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="app" style="max-width:720px">
+  <div id="head"></div>
+  <div id="out"></div>
+  <div class="no-print" style="display:flex;gap:10px;flex-wrap:wrap">
+    <button type="button" class="btn primary lg" id="btnPrint" hidden>اطبع التذكرة</button>
+    <a class="btn lg" href="/">رجوع للحجز</a>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+</div>
+<script src="/common.js"></script>
+<script src="/ticket.js"></script>
+</body>
+</html>

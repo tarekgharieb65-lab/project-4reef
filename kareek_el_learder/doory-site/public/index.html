@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>دوري</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600&display=swap">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<section id="welcome" class="welcome" aria-label="مرحبا بك في دوري">
+  <button type="button" class="welcome__enter" id="enterSite" aria-label="اضغط للدخول إلى صفحة الحجز">
+    <span class="welcome__brand"><img class="welcome__logo" src="/health.svg" alt=""><span>دوري</span></span>
+    <span class="welcome__message">إيد بإيد… لحد ما تبقى أحسن</span>
+    <span class="welcome__visual"><img src="/Animated-transparent.png" alt="يد مصابة تمتد للطبيب صاحب القفاز الأزرق" fetchpriority="high"></span>
+    <span class="welcome__cta">اضغط على المشهد للدخول للحجز <span aria-hidden="true">←</span></span>
+  </button>
+</section>
+<div id="app">
+  <div id="head">
+
+
+
+
+  </div>
+  <section id="doctorSearch" class="search-modal" hidden aria-modal="true" role="dialog" aria-labelledby="doctorSearchTitle">
+    <div class="search-modal__box"><button type="button" class="search-modal__close" id="closeDoctorSearch" aria-label="إغلاق البحث">×</button>
+      <h2 id="doctorSearchTitle">ابحث عن طبيب</h2><p class="muted">اكتب اسم الطبيب لعرض سيرته الذاتية.</p>
+      <label for="doctorSearchInput">اسم الطبيب<input id="doctorSearchInput" type="search" autocomplete="off" placeholder="مثال: دكتور كريم"></label>
+      <div id="doctorSearchResults" class="doctor-results" aria-live="polite"><p class="muted small">اكتب حرفين على الأقل للبحث.</p></div>
+    </div>
+  </section>
+  <p id="banner" class="banner" role="status" hidden></p>
+  <div id="notice" class="notice" hidden></div>
+  <section id="tickets" style="display:flex;flex-direction:column;gap:14px" hidden>
+    
+  </section>
+  <section id="bookSec" class="panel">
+    <h2>احجز دورك</h2>
+    <p id="closedMsg" class="empty" hidden></p>
+    <div id="steps" style="display:flex;flex-direction:column;gap:24px">
+      <div class="step"><h3><span class="n">1</span>اختار المكان</h3><div id="placeList" class="places"></div></div>
+      <div class="step"><h3><span class="n">2</span>اختار اليوم</h3><div id="dayList" class="days"></div></div>
+      <div class="step"><h3><span class="n">3</span>اختار الميعاد</h3><div id="slotList" class="slots"></div></div>
+      <div class="step"><h3><span class="n">4</span>بياناتك</h3>
+        <div class="form2">
+          <label for="fName">الاسم<input id="fName" autocomplete="name" placeholder="اسمك بالكامل" maxlength="60"></label>
+          <label for="fPhone">رقم الموبايل<input id="fPhone" inputmode="tel" dir="ltr" autocomplete="tel" placeholder="01xxxxxxxxx" maxlength="20"></label>
+          <label for="fAge">السن<input id="fAge" type="number" inputmode="numeric" min="1" max="120" placeholder="السن بالسنوات" required></label>
+          <label for="fGender">الجنس / النوع<select id="fGender" required><option value="">اختار</option><option value="ذكر">ذكر</option><option value="أنثى">أنثى</option></select></label>
+          <label for="fNationalId">الرقم القومي<input id="fNationalId" inputmode="numeric" dir="ltr" autocomplete="off" maxlength="14"></label>
+          <label for="fAddress">العنوان<input id="fAddress" autocomplete="street-address" maxlength="200"></label>
+          <label for="fSpecialty">التخصص<select id="fSpecialty"><option value="">اختر التخصص</option><option>العظام</option><option>مخ وأعصاب</option><option>قلب</option><option>عيون</option></select></label>
+          <label for="fDoctor">اسم الدكتور<select id="fDoctor" disabled><option value="">اختر التخصص أولًا</option></select></label>
+        </div>
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button id="btnBook" type="button" class="btn primary">احجز دوري</button><p id="bookMsg" class="msg" role="status"></p></div>
+      </div>
+    </div>
+  </section>
+  <p class="foot">محتاج تطلع تذكرتك تاني؟ اكتب رقم موبايلك أو كود الحجز على <a href="/kiosk">شاشة الاستقبال</a>.</p>
+  <div id="toast" class="toast" role="status" hidden></div>
+</div>
+<script src="/common.js"></script>
+<script src="/index.js"></script>
+</body>
+</html>

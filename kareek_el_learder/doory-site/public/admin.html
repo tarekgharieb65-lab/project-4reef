@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>لوحة التحكم</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600&display=swap">
+<link rel="stylesheet" href="/app.css">
+<style>
+.tabs{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:10px;align-items:center}
+.tabs button{border:0;background:transparent;padding:9px 16px;border-radius:10px;cursor:pointer;font-weight:500;color:var(--muted)}
+.tabs button[aria-pressed="true"]{background:var(--brand);color:var(--brand-ink)}
+.tabs .sp{flex:1}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.stat{background:var(--bg);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:2px}
+.stat b{font:600 34px/1.1 var(--font-num)}
+.stat span{color:var(--muted);font-size:14px}
+.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;align-items:end}
+.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+table{border-collapse:collapse;width:100%;min-width:760px}
+th,td{padding:10px 12px;text-align:start;border-bottom:1px solid var(--line);vertical-align:middle}
+th{background:var(--soft);font-size:13px;color:var(--muted);font-weight:600;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+td.num{font:600 18px var(--font-num);direction:ltr;text-align:center}
+.rowbtns{display:flex;gap:6px;flex-wrap:wrap}
+.occ{display:flex;flex-direction:column;gap:8px}
+.occ-row{display:grid;grid-template-columns:150px minmax(0,1fr) 54px;gap:12px;align-items:center}
+.bar{height:12px;background:var(--soft);border-radius:99px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--brand);border-radius:99px}
+.bar i.full{background:var(--bad)}
+.occ-row .c{font:600 14px var(--font-num);direction:ltr;text-align:end}
+.pcard{border:1px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:14px}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.days7{display:flex;gap:6px;flex-wrap:wrap}
+.days7 label{flex-direction:row;align-items:center;gap:6px;border:1px solid var(--line);border-radius:99px;padding:5px 12px;font-weight:400;cursor:pointer}
+.savebar{position:sticky;bottom:calc(10px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);border-radius:14px;padding:12px 16px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;box-shadow:0 6px 24px rgba(0,0,0,.25)}
+.savebar .btn{color:var(--ink)}
+.switch{flex-direction:row;align-items:center;gap:10px}
+details.manual{border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+details.manual summary{cursor:pointer;font-weight:600}
+.login{max-width:420px;margin:8vh auto 0}
+@media(max-width:560px){.occ-row{grid-template-columns:110px minmax(0,1fr) 46px}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="head"></div>
+
+  <section id="loginView" class="panel login" hidden>
+    <h2>دخول الأدمن</h2>
+    <form id="loginForm" style="display:flex;flex-direction:column;gap:14px">
+      <label for="pw">الباسورد<input id="pw" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary" type="submit">دخول</button>
+      <p id="loginMsg" class="msg" role="status"></p>
+    </form>
+  </section>
+
+  <main id="panelView" style="display:flex;flex-direction:column;gap:18px" hidden>
+    <nav class="tabs" id="tabs" aria-label="أقسام لوحة التحكم">
+      <button type="button" data-tab="overview" aria-pressed="true">نظرة عامة</button>
+      <button type="button" data-tab="bookings" aria-pressed="false">الحجوزات</button>
+      <button type="button" data-tab="places" aria-pressed="false">الأماكن</button>
+      <button type="button" data-tab="settings" aria-pressed="false">إعدادات الموقع</button>
+      <button type="button" data-tab="doctors" aria-pressed="false">سيرة الدكاترة</button>
+      <span class="sp"></span>
+      <a class="btn sm" href="/kiosk" target="_blank" rel="noopener">شاشة الاستقبال</a>
+      <a class="btn sm" href="/" target="_blank" rel="noopener">الموقع</a>
+      <button type="button" class="btn sm" id="btnLogout">خروج</button>
+    </nav>
+
+    <section id="tab-overview" class="panel">
+      <h2>نظرة عامة</h2>
+      <div class="filters">
+        <label for="ovPlace">المكان<select id="ovPlace"></select></label>
+        <label for="ovDate">اليوم<input id="ovDate" type="date"></label>
+      </div>
+      <div id="ovStats" class="stats"></div>
+      <h3 style="font-size:19px">إشغال المواعيد</h3>
+      <div id="ovOcc" class="occ"></div>
+    </section>
+
+    <section id="tab-bookings" class="panel" hidden>
+      <h2>الحجوزات</h2>
+      <div class="filters">
+        <label for="bfQ">بحث<input id="bfQ" placeholder="اسم أو موبايل أو كود"></label>
+        <label for="bfPlace">المكان<select id="bfPlace"></select></label>
+        <label for="bfDate">اليوم<input id="bfDate" type="date"></label>
+        <label for="bfStatus">الحالة<select id="bfStatus"><option value="">كل الحالات</option><option value="waiting">محجوز</option><option value="done">تمت الخدمة</option><option value="cancelled">ملغي</option></select></label>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn sm" id="bfToday">النهارده</button>
+        <button type="button" class="btn sm" id="bfAll">كل الأيام</button>
+        <a class="btn sm" id="bfCsv" href="/api/admin/export.csv">تنزيل CSV</a>
+      </div>
+      <div class="tablewrap" id="bkTable"></div>
+      <details class="manual">
+        <summary>إضافة حجز يدوي (حد جاي بنفسه)</summary>
+        <div style="display:flex;flex-direction:column;gap:12px;margin-top:12px">
+          <div class="filters">
+            <label for="mPlace">المكان<select id="mPlace"></select></label>
+            <label for="mDate">اليوم<input id="mDate" type="date"></label>
+            <label for="mSlot">الميعاد<select id="mSlot"></select></label>
+            <label for="mName">الاسم<input id="mName"></label>
+            <label for="mPhone">الموبايل<input id="mPhone" dir="ltr" inputmode="tel"></label>
+          </div>
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button type="button" class="btn primary" id="mAdd">إضافة الحجز</button><p id="mMsg" class="msg" role="status"></p></div>
+        </div>
+      </details>
+    </section>
+
+    <section id="tab-places" class="panel" hidden>
+      <h2>الأماكن</h2>
+      <p class="muted small">كل مكان له مواعيده وعدد الأشخاص في كل ميعاد. رقم الدور بيتحسب تلقائي من ترتيب الميعاد. حذف مكان بيمسح حجوزاته.</p>
+      <div id="placesEd" style="display:flex;flex-direction:column;gap:14px"></div>
+      <div><button type="button" class="btn" id="addPlace">+ إضافة مكان</button></div>
+    </section>
+
+    <section id="tab-settings" class="panel" hidden>
+      <h2>إعدادات الموقع</h2>
+      <div class="form2">
+        <label for="sName">اسم الموقع<input id="sName" maxlength="60"></label>
+        <label for="sTag">الوصف تحت الاسم<input id="sTag" maxlength="120"></label>
+        <label for="sDays">الحجز لحد كام يوم قدام<input id="sDays" type="number" min="1" max="30"></label>
+      </div>
+      <label for="sNotice">رسالة تظهر لكل الزوار (اتركها فاضية لو مفيش)<textarea id="sNotice" rows="2" maxlength="300"></textarea></label>
+      <label class="switch" for="sOpen"><input id="sOpen" type="checkbox"> الحجز مفتوح للزوار</label>
+      <h3 style="font-size:19px">تنظيف</h3>
+      <p class="muted small">يمسح الحجوزات اللي خلصت أو اتلغت أو عدّى يومها.</p>
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button type="button" class="btn danger" id="btnClean">مسح الحجوزات المنتهية</button><p id="cleanMsg" class="msg" role="status"></p></div>
+    </section>
+
+    <section id="tab-doctors" class="panel" hidden>
+      <h2>سيرة الدكاترة</h2>
+      <p class="muted">السير المضافة هنا تظهر للزوار عند البحث عن اسم الطبيب.</p>
+      <form id="doctorBioForm" class="doctor-bio-form">
+        <label for="doctorBioName">اسم الدكتور<input id="doctorBioName" maxlength="100" required></label>
+        <label for="doctorBioText">السيرة الذاتية<textarea id="doctorBioText" rows="5" maxlength="6000" required placeholder="اكتب نبذة عن الطبيب وخبراته"></textarea></label>
+        <div class="form-actions"><button type="submit" class="btn primary">إضافة السيرة</button><p id="doctorBioMsg" class="msg" role="status"></p></div>
+      </form>
+      <div id="doctorBioList" class="doctor-bio-list"></div>
+    </section>
+
+    <div id="saveBar" class="savebar" hidden>
+      <span>فيه تعديلات لسه ما اتحفظتش</span>
+      <span style="display:flex;gap:8px"><button type="button" class="btn" id="btnRevert">تراجع</button><button type="button" class="btn primary" id="btnSave">حفظ التعديلات</button></span>
+    </div>
+  </main>
+  <div id="toast" class="toast" role="status" hidden></div>
+</div>
+<script src="/common.js"></script>
+<script src="/admin.js"></script>
+</body>
+</html>

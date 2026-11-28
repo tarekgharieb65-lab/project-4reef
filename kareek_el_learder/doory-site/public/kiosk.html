@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>شاشة الاستقبال</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600&display=swap">
+<link rel="stylesheet" href="/app.css">
+<style>
+.k-in{font-size:30px;min-height:68px;text-align:center;font-family:var(--font-num);letter-spacing:.05em}
+.k-row{display:flex;gap:10px}
+.k-row .k-in{flex:1}
+</style>
+</head>
+<body>
+<div id="app" style="max-width:820px">
+  <div id="head"></div>
+  <section class="panel no-print">
+    <h2>اطبع تذكرة دورك</h2>
+    <p class="muted">اكتب رقم الموبايل اللي حجزت بيه أو كود الحجز، وهتظهرلك تذكرتك.</p>
+    <form id="kForm" class="k-row" autocomplete="off">
+      <input id="kq" class="k-in" placeholder="رقم الموبايل أو الكود" dir="ltr" inputmode="text" aria-label="رقم الموبايل أو كود الحجز" maxlength="20">
+      <button class="btn primary lg" type="submit">اعرض</button>
+    </form>
+    <p id="kMsg" class="msg" role="status"></p>
+  </section>
+  <div id="kRes" style="display:flex;flex-direction:column;gap:14px"></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+</div>
+<script src="/common.js"></script>
+<script src="/kiosk.js"></script>
+</body>
+</html>

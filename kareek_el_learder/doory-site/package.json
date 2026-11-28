@@ -1,0 +1,10 @@
+{
+  "name": "doory",
+  "version": "1.0.0",
+  "description": "دوري - موقع حجز الأدوار",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=22.13" },
+  "license": "MIT",
+  "private": true
+}
