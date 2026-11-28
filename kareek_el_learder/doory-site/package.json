@@ -3,8 +3,15 @@
   "version": "1.0.0",
   "description": "دوري - موقع حجز الأدوار",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
-  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
   "license": "MIT",
-  "private": true
+  "private": true,
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2"
+  }
 }

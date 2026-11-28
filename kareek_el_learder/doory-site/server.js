@@ -9,10 +9,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const { Pool } = require('@neondatabase/serverless');
 
 const PORT = +process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const TZ = process.env.TZ_NAME || 'Africa/Cairo';
+const pg = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, max: 5 }) : null;
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 function persistent(name, gen) {
@@ -64,8 +66,13 @@ for (const [column, definition] of [['national_id', "TEXT NOT NULL DEFAULT ''"],
 const DEFAULTS = { siteName: 'دوري', tagline: 'احجز دورك من بيتك وروح في معادك', bookingOpen: true, daysAhead: 7, notice: '' };
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
-function getSettings() {
+async function getSettings() {
   const out = { ...DEFAULTS };
+  if (pg) {
+    const rows = (await pg.query('SELECT key,value FROM settings')).rows;
+    for (const r of rows) out[r.key] = r.value;
+    return out;
+  }
   for (const r of db.prepare('SELECT key, value FROM settings').all()) { try { out[r.key] = JSON.parse(r.value); } catch {} }
   return out;
 }
@@ -78,13 +85,17 @@ function cleanSettings(s) {
   if ('daysAhead' in s) o.daysAhead = Math.min(30, Math.max(1, Math.floor(+s.daysAhead || 7)));
   return o;
 }
-function saveSettings(s) {
+async function saveSettings(s) {
+  if (pg) {
+    for (const [key, value] of Object.entries(s)) await pg.query('INSERT INTO settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value', [key,JSON.stringify(value)]);
+    return;
+  }
   const st = db.prepare('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
   for (const k of Object.keys(s)) st.run(k, JSON.stringify(s[k]));
 }
-const rowPlace = r => ({ id: r.id, name: r.name, address: r.address, openFrom: r.open_from, openTo: r.open_to, slotMinutes: r.slot_minutes, capacity: r.capacity, closedWeekdays: JSON.parse(r.closed_weekdays) });
-const listPlaces = () => db.prepare('SELECT * FROM places ORDER BY sort, rowid').all().map(rowPlace);
-const getPlace = id => { const r = db.prepare('SELECT * FROM places WHERE id = ?').get(String(id)); return r ? rowPlace(r) : null; };
+const rowPlace = r => ({ id: r.id, name: r.name, address: r.address, openFrom: r.open_from, openTo: r.open_to, slotMinutes: r.slot_minutes, capacity: r.capacity, closedWeekdays: Array.isArray(r.closed_weekdays) ? r.closed_weekdays : JSON.parse(r.closed_weekdays) });
+const listPlaces = async () => (pg ? (await pg.query('SELECT * FROM places ORDER BY sort,id')).rows : db.prepare('SELECT * FROM places ORDER BY sort, rowid').all()).map(rowPlace);
+const getPlace = async id => { const r = pg ? (await pg.query('SELECT * FROM places WHERE id=$1', [String(id)])).rows[0] : db.prepare('SELECT * FROM places WHERE id = ?').get(String(id)); return r ? rowPlace(r) : null; };
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 function cleanPlace(p) {
@@ -103,6 +114,50 @@ function cleanPlace(p) {
 if (!db.prepare('SELECT 1 FROM places LIMIT 1').get()) {
   db.prepare('INSERT INTO places(id, name, address, open_from, open_to, slot_minutes, capacity, closed_weekdays) VALUES(?,?,?,?,?,?,?,?)')
     .run('p_main', 'العيادة الرئيسية', 'غيّر العنوان من لوحة التحكم', '09:00', '17:00', 30, 4, '[5]');
+}
+
+async function initPostgres() {
+  if (!pg) return;
+  const schema = [
+    `CREATE TABLE IF NOT EXISTS places (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
+      open_from TEXT NOT NULL, open_to TEXT NOT NULL, slot_minutes INTEGER NOT NULL,
+      capacity INTEGER NOT NULL, closed_weekdays JSONB NOT NULL DEFAULT '[5]'::jsonb,
+      sort INTEGER NOT NULL DEFAULT 0
+    )`,
+    'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value JSONB NOT NULL)',
+    `CREATE TABLE IF NOT EXISTS bookings (
+      id BIGSERIAL PRIMARY KEY, place_id TEXT NOT NULL REFERENCES places(id) ON DELETE CASCADE,
+      date TEXT NOT NULL, slot_start TEXT NOT NULL, slot_end TEXT NOT NULL,
+      seat INTEGER NOT NULL, number INTEGER NOT NULL, code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL, phone TEXT NOT NULL, age INTEGER NOT NULL DEFAULT 0,
+      gender TEXT NOT NULL DEFAULT '', national_id TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL DEFAULT '', specialty TEXT NOT NULL DEFAULT '', doctor TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'waiting', created_at BIGINT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS doctor_bios (
+      id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, bio TEXT NOT NULL, created_at BIGINT NOT NULL
+    )`,
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_seat ON bookings(place_id, date, slot_start, seat) WHERE status != 'cancelled'",
+    'CREATE INDEX IF NOT EXISTS ix_phone ON bookings(phone)',
+    'CREATE INDEX IF NOT EXISTS ix_date ON bookings(date)'
+  ];
+  for (const statement of schema) await pg.query(statement);
+  const count = await pg.query('SELECT COUNT(*)::int AS c FROM places');
+  if (!count.rows[0].c) {
+    for (const p of db.prepare('SELECT * FROM places ORDER BY sort, rowid').all()) {
+      await pg.query('INSERT INTO places(id,name,address,open_from,open_to,slot_minutes,capacity,closed_weekdays,sort) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) ON CONFLICT DO NOTHING',
+        [p.id,p.name,p.address,p.open_from,p.open_to,p.slot_minutes,p.capacity,p.closed_weekdays,p.sort]);
+    }
+    for (const s of db.prepare('SELECT key,value FROM settings').all())
+      await pg.query('INSERT INTO settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT DO NOTHING', [s.key,s.value]);
+    for (const d of db.prepare('SELECT name,bio,created_at FROM doctor_bios').all())
+      await pg.query('INSERT INTO doctor_bios(name,bio,created_at) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [d.name,d.bio,d.created_at]);
+    for (const b of db.prepare('SELECT * FROM bookings').all())
+      await pg.query(`INSERT INTO bookings(place_id,date,slot_start,slot_end,seat,number,code,name,phone,age,gender,national_id,address,specialty,doctor,status,created_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT DO NOTHING`,
+        [b.place_id,b.date,b.slot_start,b.slot_end,b.seat,b.number,b.code,b.name,b.phone,b.age,b.gender,b.national_id,b.address,b.specialty,b.doctor,b.status,b.created_at]);
+  }
 }
 
 /* ---------------- time helpers ---------------- */
@@ -137,25 +192,37 @@ function normPhone(s) {
   else if (d.startsWith('20') && d.length === 12) d = '0' + d.slice(2);
   return d;
 }
-function usedSeats(placeId, date, start) {
-  return new Set(db.prepare("SELECT seat FROM bookings WHERE place_id = ? AND date = ? AND slot_start = ? AND status != 'cancelled'").all(placeId, date, start).map(r => r.seat));
+async function usedSeats(placeId, date, start) {
+  const rows = pg
+    ? (await pg.query("SELECT seat FROM bookings WHERE place_id=$1 AND date=$2 AND slot_start=$3 AND status != 'cancelled'", [placeId,date,start])).rows
+    : db.prepare("SELECT seat FROM bookings WHERE place_id = ? AND date = ? AND slot_start = ? AND status != 'cancelled'").all(placeId, date, start);
+  return new Set(rows.map(r => r.seat));
 }
-function availability(place, date, now) {
-  const settings = getSettings();
+async function availability(place, date, now) {
+  const settings = await getSettings();
   const closed = weekday(date) !== undefined && place.closedWeekdays.includes(weekday(date));
   const inRange = date >= now.today && date <= addDays(now.today, settings.daysAhead - 1);
+  const slotList = slotsFor(place);
+  const usedCounts = new Map();
+  if (pg) {
+    const counts = (await pg.query("SELECT slot_start, COUNT(*)::int AS used FROM bookings WHERE place_id=$1 AND date=$2 AND status != 'cancelled' GROUP BY slot_start", [place.id,date])).rows;
+    for (const row of counts) usedCounts.set(row.slot_start, row.used);
+  } else {
+    const counts = await Promise.all(slotList.map(async slot => [slot.start, (await usedSeats(place.id,date,slot.start)).size]));
+    for (const [start, used] of counts) usedCounts.set(start, used);
+  }
   return {
     closed, inRange,
-    slots: slotsFor(place).map(s => {
-      const used = usedSeats(place.id, date, s.start).size;
+    slots: slotList.map(s => {
+      const used = usedCounts.get(s.start) || 0;
       const past = date < now.today || (date === now.today && toMin(s.end) <= now.minutes);
       return { ...s, free: Math.max(0, place.capacity - used), capacity: place.capacity, past };
     })
   };
 }
-function book({ placeId, date, slotStart, name, phone, age, gender, nationalId, address, specialty, doctor, manual }) {
-  const now = nowParts(), settings = getSettings();
-  const place = getPlace(placeId);
+async function book({ placeId, date, slotStart, name, phone, age, gender, nationalId, address, specialty, doctor, manual }) {
+  const now = nowParts(), settings = await getSettings();
+  const place = await getPlace(placeId);
   if (!place) throw new HttpError(400, 'المكان غير موجود');
   if (!validDate(date)) throw new HttpError(400, 'اليوم غير صحيح');
   name = String(name || '').trim().replace(/\s+/g, ' ');
@@ -179,16 +246,37 @@ function book({ placeId, date, slotStart, name, phone, age, gender, nationalId, 
   if (!slot) throw new HttpError(400, 'الميعاد غير موجود');
   if (!manual) {
     if (!settings.bookingOpen) throw new HttpError(403, 'الحجز واقف حاليًا');
-    const av = availability(place, date, now);
+    const av = await availability(place, date, now);
     if (!av.inRange) throw new HttpError(400, 'اليوم ده خارج أيام الحجز');
     if (av.closed) throw new HttpError(400, 'المكان في إجازة اليوم ده');
     if (date === now.today && toMin(slot.end) <= now.minutes) throw new HttpError(400, 'الميعاد ده عدّى. اختار ميعاد تاني');
-    const active = db.prepare("SELECT COUNT(*) AS c FROM bookings WHERE phone = ? AND status = 'waiting' AND date >= ?").get(phone, now.today).c;
+    const active = pg
+      ? Number((await pg.query("SELECT COUNT(*)::int AS c FROM bookings WHERE phone=$1 AND status='waiting' AND date >= $2", [phone,now.today])).rows[0].c)
+      : db.prepare("SELECT COUNT(*) AS c FROM bookings WHERE phone = ? AND status = 'waiting' AND date >= ?").get(phone, now.today).c;
     if (active >= 2) throw new HttpError(400, 'الرقم ده عليه حجزين شغالين. ألغي حجز قبل ما تحجز تاني');
+  }
+  if (pg) {
+    const client = await pg.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${place.id}:${date}:${slot.start}`]);
+      const seats = await client.query("SELECT seat FROM bookings WHERE place_id=$1 AND date=$2 AND slot_start=$3 AND status != 'cancelled' FOR UPDATE", [place.id,date,slot.start]);
+      const used = new Set(seats.rows.map(r => r.seat));
+      let seat = 0;
+      for (let s = 1; s <= place.capacity; s++) if (!used.has(s)) { seat = s; break; }
+      if (!seat) throw new HttpError(409, 'Ø§Ù„Ù…ÙŠØ¹Ø§Ø¯ Ø§ØªÙ…Ù„Ø§. Ø§Ø®ØªØ§Ø± Ù…ÙŠØ¹Ø§Ø¯ ØªØ§Ù†ÙŠ');
+      const code = makeCode();
+      const inserted = await client.query(`INSERT INTO bookings(place_id,date,slot_start,slot_end,seat,number,code,name,phone,age,gender,national_id,address,specialty,doctor,created_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+        [place.id,date,slot.start,slot.end,seat,slot.index*place.capacity+seat,code,name,phone,age,gender,nationalId,address,specialty,doctor,Date.now()]);
+      await client.query('COMMIT');
+      return { ...inserted.rows[0], place_name: place.name };
+    } catch (e) { try { await client.query('ROLLBACK'); } catch {} throw e; }
+    finally { client.release(); }
   }
   db.exec('BEGIN IMMEDIATE');
   try {
-    const used = usedSeats(place.id, date, slot.start);
+    const used = await usedSeats(place.id, date, slot.start);
     let seat = 0;
     for (let s = 1; s <= place.capacity; s++) if (!used.has(s)) { seat = s; break; }
     if (!seat) throw new HttpError(409, 'الميعاد اتملا. اختار ميعاد تاني');
@@ -206,6 +294,9 @@ function book({ placeId, date, slotStart, name, phone, age, gender, nationalId, 
     return db.prepare(BK_SELECT + ' WHERE b.id = ?').get(id);
   } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
 }
+
+let pgReady;
+const ensurePg = () => pgReady ||= initPostgres();
 
 /* ---------------- auth + limits ---------------- */
 const b64 = b => Buffer.from(b).toString('base64url');
@@ -235,35 +326,38 @@ const route = (method, pattern, fn, admin = false) => routes.push({ method, re: 
 const q = (url, k) => url.searchParams.get(k) || '';
 const normArabic = s => String(s || '').normalize('NFKD').replace(/[\u064B-\u065F\u0670]/g, '').replace(/\u0640/g, '').replace(/[أإآٱ]/g, 'ا').replace(/[ىئ]/g, 'ي').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim().toLowerCase();
 
-route('GET', '/api/public', () => { const now = nowParts(); return { settings: getSettings(), places: listPlaces(), today: now.today, nowMinutes: now.minutes }; });
-route('GET', '/api/doctors/search', ({ url }) => {
+route('GET', '/api/public', async () => { const now = nowParts(); return { settings: await getSettings(), places: await listPlaces(), today: now.today, nowMinutes: now.minutes }; });
+route('GET', '/api/doctors/search', async ({ url }) => {
   const term = normArabic(q(url, 'q').slice(0, 80));
   if (term.length < 2) return { doctors: [] };
-  const doctors = db.prepare('SELECT id, name, bio FROM doctor_bios ORDER BY name LIMIT 1000').all();
+  const doctors = pg ? (await pg.query('SELECT id, name, bio FROM doctor_bios ORDER BY name LIMIT 1000')).rows : db.prepare('SELECT id, name, bio FROM doctor_bios ORDER BY name LIMIT 1000').all();
   return { doctors: doctors.filter(d => normArabic(d.name).includes(term)).slice(0, 30) };
 });
-route('GET', '/api/availability', ({ url }) => {
-  const place = getPlace(q(url, 'placeId')); const date = q(url, 'date');
+route('GET', '/api/availability', async ({ url }) => {
+  const place = await getPlace(q(url, 'placeId')); const date = q(url, 'date');
   if (!place || !validDate(date)) throw new HttpError(400, 'بيانات غير صحيحة');
-  return availability(place, date, nowParts());
+  return await availability(place, date, nowParts());
 });
-route('POST', '/api/book', ({ body, ip }) => {
+route('POST', '/api/book', async ({ body, ip }) => {
   if (limited('book:' + ip, 60, 36e5)) throw new HttpError(429, 'محاولات كتير. جرّب بعد شوية');
-  return { booking: pub(book(body)) };
+  return { booking: pub(await book(body)) };
 });
-route('POST', '/api/lookup', ({ body, ip }) => {
+route('POST', '/api/lookup', async ({ body, ip }) => {
   if (limited('lookup:' + ip, 40, 6e5)) throw new HttpError(429, 'محاولات كتير. جرّب بعد شوية');
   const raw = String(body.q || '').trim(); const now = nowParts(); let rows = [];
-  if (/^[A-Za-z2-9]{5}$/.test(raw)) rows = db.prepare(BK_SELECT + " WHERE b.code = ? AND b.status != 'cancelled'").all(raw.toUpperCase());
+  if (pg && /^[A-Za-z2-9]{5}$/.test(raw)) rows = (await pg.query(BK_SELECT + " WHERE b.code=$1 AND b.status != 'cancelled'", [raw.toUpperCase()])).rows;
+  else if (pg) { const ph = normPhone(raw); if (ph.length >= 10) rows = (await pg.query(BK_SELECT + " WHERE b.phone=$1 AND b.status != 'cancelled' AND b.date >= $2 ORDER BY b.date,b.slot_start", [ph,now.today])).rows; }
+  else if (/^[A-Za-z2-9]{5}$/.test(raw)) rows = db.prepare(BK_SELECT + " WHERE b.code = ? AND b.status != 'cancelled'").all(raw.toUpperCase());
   else { const ph = normPhone(raw); if (ph.length >= 10) rows = db.prepare(BK_SELECT + " WHERE b.phone = ? AND b.status != 'cancelled' AND b.date >= ? ORDER BY b.date, b.slot_start").all(ph, now.today); }
   return { bookings: rows.map(pub) };
 });
-route('POST', '/api/cancel', ({ body, ip }) => {
+route('POST', '/api/cancel', async ({ body, ip }) => {
   if (limited('cancel:' + ip, 20, 6e5)) throw new HttpError(429, 'محاولات كتير. جرّب بعد شوية');
-  const r = db.prepare('SELECT * FROM bookings WHERE code = ?').get(String(body.code || '').toUpperCase());
+  const r = pg ? (await pg.query('SELECT * FROM bookings WHERE code=$1', [String(body.code || '').toUpperCase()])).rows[0] : db.prepare('SELECT * FROM bookings WHERE code = ?').get(String(body.code || '').toUpperCase());
   if (!r || r.phone !== normPhone(body.phone)) throw new HttpError(404, 'مش لاقيين الحجز ده');
   if (r.status !== 'waiting') throw new HttpError(400, 'الحجز ده مش ممكن يتلغي');
-  db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(r.id);
+  if (pg) await pg.query("UPDATE bookings SET status='cancelled' WHERE id=$1", [r.id]);
+  else db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(r.id);
   return { ok: true };
 });
 
@@ -278,27 +372,43 @@ route('POST', '/api/admin/login', ({ body, ip, res }) => {
 route('POST', '/api/admin/logout', ({ res }) => { res.setHeader('Set-Cookie', 'doory_admin=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'); return { ok: true }; });
 route('GET', '/api/admin/me', ({ req }) => ({ admin: isAdmin(req) }));
 
-route('GET', '/api/admin/config', () => ({ settings: getSettings(), places: listPlaces(), today: nowParts().today }), true);
-route('GET', '/api/admin/doctors', () => ({ doctors: db.prepare('SELECT id, name, bio FROM doctor_bios ORDER BY name').all() }), true);
-route('POST', '/api/admin/doctors', ({ body }) => {
+route('GET', '/api/admin/config', async () => ({ settings: await getSettings(), places: await listPlaces(), today: nowParts().today }), true);
+route('GET', '/api/admin/doctors', async () => ({ doctors: pg ? (await pg.query('SELECT id, name, bio FROM doctor_bios ORDER BY name')).rows : db.prepare('SELECT id, name, bio FROM doctor_bios ORDER BY name').all() }), true);
+route('POST', '/api/admin/doctors', async ({ body }) => {
   const name = String(body.name || '').trim().replace(/\s+/g, ' ').slice(0, 100);
   const bio = String(body.bio || '').trim().slice(0, 6000);
   if (name.length < 2 || !bio) throw new HttpError(400, 'اكتب اسم الدكتور والسيرة الذاتية');
-  try { const id = db.prepare('INSERT INTO doctor_bios(name, bio, created_at) VALUES(?,?,?)').run(name, bio, Date.now()).lastInsertRowid; return { doctor: { id, name, bio } }; }
+  try { const id = pg ? (await pg.query('INSERT INTO doctor_bios(name,bio,created_at) VALUES($1,$2,$3) RETURNING id', [name,bio,Date.now()])).rows[0].id : db.prepare('INSERT INTO doctor_bios(name, bio, created_at) VALUES(?,?,?)').run(name, bio, Date.now()).lastInsertRowid; return { doctor: { id, name, bio } }; }
   catch (e) { if (/UNIQUE/i.test(String(e.message))) throw new HttpError(409, 'فيه سيرة ذاتية مسجلة بالاسم ده'); throw e; }
 }, true);
-route('DELETE', '/api/admin/doctors/(\\d+)', ({ match }) => {
-  const r = db.prepare('DELETE FROM doctor_bios WHERE id = ?').run(+match[1]);
-  if (!r.changes) throw new HttpError(404, 'السيرة الذاتية مش موجودة');
+route('DELETE', '/api/admin/doctors/(\\d+)', async ({ match }) => {
+  const r = pg ? await pg.query('DELETE FROM doctor_bios WHERE id=$1', [+match[1]]) : db.prepare('DELETE FROM doctor_bios WHERE id = ?').run(+match[1]);
+  if (!(pg ? r.rowCount : r.changes)) throw new HttpError(404, 'السيرة الذاتية مش موجودة');
   return { ok: true };
 }, true);
-route('PUT', '/api/admin/config', ({ body }) => {
+route('PUT', '/api/admin/config', async ({ body }) => {
   const settings = cleanSettings(body.settings || {});
   const places = (Array.isArray(body.places) ? body.places : []).map(cleanPlace);
   if (new Set(places.map(p => p.id)).size !== places.length) throw new HttpError(400, 'معرّفات الأماكن مكررة');
+  if (pg) {
+    const client = await pg.connect();
+    try {
+      await client.query('BEGIN');
+      for (const [key,value] of Object.entries(settings)) await client.query('INSERT INTO settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value', [key,JSON.stringify(value)]);
+      const keep = places.map(p => p.id);
+      if (keep.length) await client.query('DELETE FROM places WHERE NOT (id = ANY($1::text[]))', [keep]);
+      else await client.query('DELETE FROM places');
+      for (const [i,p] of places.entries()) await client.query(`INSERT INTO places(id,name,address,open_from,open_to,slot_minutes,capacity,closed_weekdays,sort)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,address=EXCLUDED.address,open_from=EXCLUDED.open_from,open_to=EXCLUDED.open_to,slot_minutes=EXCLUDED.slot_minutes,capacity=EXCLUDED.capacity,closed_weekdays=EXCLUDED.closed_weekdays,sort=EXCLUDED.sort`,
+        [p.id,p.name,p.address,p.openFrom,p.openTo,p.slotMinutes,p.capacity,JSON.stringify(p.closedWeekdays),i]);
+      await client.query('COMMIT');
+    } catch(e) { try { await client.query('ROLLBACK'); } catch {} throw e; }
+    finally { client.release(); }
+    return { settings: await getSettings(), places: await listPlaces() };
+  }
   db.exec('BEGIN');
   try {
-    saveSettings(settings);
+    await saveSettings(settings);
     const keep = places.map(p => p.id);
     const existing = db.prepare('SELECT id FROM places').all().map(r => r.id);
     for (const id of existing) if (!keep.includes(id)) db.prepare('DELETE FROM places WHERE id = ?').run(id);
@@ -307,48 +417,51 @@ route('PUT', '/api/admin/config', ({ body }) => {
     places.forEach((p, i) => up.run(p.id, p.name, p.address, p.openFrom, p.openTo, p.slotMinutes, p.capacity, JSON.stringify(p.closedWeekdays), i));
     db.exec('COMMIT');
   } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
-  return { settings: getSettings(), places: listPlaces() };
+  return { settings: await getSettings(), places: await listPlaces() };
 }, true);
 
-function filterBookings(url) {
+async function filterBookings(url) {
   const where = [], args = [];
   const pl = q(url, 'placeId'), dt = q(url, 'date'), st = q(url, 'status'), s = q(url, 'q').trim();
-  if (pl) { where.push('b.place_id = ?'); args.push(pl); }
-  if (dt) { where.push('b.date = ?'); args.push(dt); }
-  if (st) { where.push('b.status = ?'); args.push(st); }
+  const bind = value => { args.push(value); return pg ? '$' + args.length : '?'; };
+  if (pl) where.push('b.place_id = ' + bind(pl));
+  if (dt) where.push('b.date = ' + bind(dt));
+  if (st) where.push('b.status = ' + bind(st));
   if (s) {
     const like = '%' + s.replace(/[%_]/g, '') + '%', ph = normPhone(s);
-    where.push('(b.name LIKE ? OR b.code = ?' + (ph.length >= 3 ? ' OR b.phone LIKE ?' : '') + ')');
-    args.push(like, s.toUpperCase()); if (ph.length >= 3) args.push('%' + ph + '%');
+    where.push('(b.name LIKE ' + bind(like) + ' OR b.code = ' + bind(s.toUpperCase()) + (ph.length >= 3 ? ' OR b.phone LIKE ' + bind('%' + ph + '%') : '') + ')');
   }
-  return db.prepare(BK_SELECT + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY b.date, b.slot_start, b.number LIMIT 3000').all(...args).map(adm);
+  const query = BK_SELECT + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY b.date, b.slot_start, b.number LIMIT 3000';
+  const rows = pg ? (await pg.query(query.replace(/\browid\b/g, 'id'), args)).rows : db.prepare(query).all(...args);
+  return rows.map(adm);
 }
-route('GET', '/api/admin/bookings', ({ url }) => ({ bookings: filterBookings(url) }), true);
-route('GET', '/api/admin/export.csv', ({ url }) => {
+route('GET', '/api/admin/bookings', async ({ url }) => ({ bookings: await filterBookings(url) }), true);
+route('GET', '/api/admin/export.csv', async ({ url }) => {
   const st = { waiting: 'محجوز', done: 'تمت الخدمة', cancelled: 'ملغي' }, qq = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-  const rows = filterBookings(url);
+  const rows = await filterBookings(url);
   const csv = '﻿' + ['الدور,الاسم,السن,الجنس,الموبايل,المكان,اليوم,من,إلى,الكود,الحالة', ...rows.map(b => [b.number, qq(b.name), b.age || '', qq(b.gender), qq(b.phone), qq(b.placeName), b.date, b.slotStart, b.slotEnd, b.code, st[b.status]].join(','))].join('\n');
   return { __raw: csv, type: 'text/csv; charset=utf-8', headers: { 'Content-Disposition': 'attachment; filename="bookings.csv"' } };
 }, true);
-route('POST', '/api/admin/bookings', ({ body }) => ({ booking: adm(book({ ...body, manual: true })) }), true);
-route('PATCH', '/api/admin/bookings/(\\d+)', ({ match, body }) => {
+route('POST', '/api/admin/bookings', async ({ body }) => ({ booking: adm(await book({ ...body, manual: true })) }), true);
+route('PATCH', '/api/admin/bookings/(\\d+)', async ({ match, body }) => {
   if (!['waiting', 'done', 'cancelled'].includes(body.status)) throw new HttpError(400, 'حالة غير صحيحة');
-  const r = db.prepare('SELECT * FROM bookings WHERE id = ?').get(+match[1]);
+  const r = pg ? (await pg.query('SELECT * FROM bookings WHERE id=$1', [+match[1]])).rows[0] : db.prepare('SELECT * FROM bookings WHERE id = ?').get(+match[1]);
   if (!r) throw new HttpError(404, 'الحجز مش موجود');
-  try { db.prepare('UPDATE bookings SET status = ? WHERE id = ?').run(body.status, r.id); }
+  try { if (pg) await pg.query('UPDATE bookings SET status=$1 WHERE id=$2', [body.status,r.id]); else db.prepare('UPDATE bookings SET status = ? WHERE id = ?').run(body.status, r.id); }
   catch (e) { throw new HttpError(409, 'الكرسي ده اتحجز لحد تاني. مينفعش ترجّع الحجز'); }
   return { ok: true };
 }, true);
-route('DELETE', '/api/admin/bookings/(\\d+)', ({ match }) => { db.prepare('DELETE FROM bookings WHERE id = ?').run(+match[1]); return { ok: true }; }, true);
-route('POST', '/api/admin/cleanup', () => {
-  const r = db.prepare("DELETE FROM bookings WHERE status != 'waiting' OR date < ?").run(nowParts().today);
-  return { deleted: Number(r.changes) };
+route('DELETE', '/api/admin/bookings/(\\d+)', async ({ match }) => { if (pg) await pg.query('DELETE FROM bookings WHERE id=$1', [+match[1]]); else db.prepare('DELETE FROM bookings WHERE id = ?').run(+match[1]); return { ok: true }; }, true);
+route('POST', '/api/admin/cleanup', async () => {
+  const r = pg ? await pg.query("DELETE FROM bookings WHERE status != 'waiting' OR date < $1", [nowParts().today]) : db.prepare("DELETE FROM bookings WHERE status != 'waiting' OR date < ?").run(nowParts().today);
+  return { deleted: Number(pg ? r.rowCount : r.changes) };
 }, true);
-route('GET', '/api/admin/overview', ({ url }) => {
-  const place = getPlace(q(url, 'placeId')); const date = q(url, 'date') || nowParts().today;
+route('GET', '/api/admin/overview', async ({ url }) => {
+  const place = await getPlace(q(url, 'placeId')); const date = q(url, 'date') || nowParts().today;
   if (!place || !validDate(date)) return { counts: { total: 0, waiting: 0, done: 0, cancelled: 0 }, slots: [], closed: false };
-  const c = Object.fromEntries(db.prepare('SELECT status, COUNT(*) AS c FROM bookings WHERE place_id = ? AND date = ? GROUP BY status').all(place.id, date).map(r => [r.status, r.c]));
-  const av = availability(place, date, nowParts());
+  const rows = pg ? (await pg.query('SELECT status, COUNT(*)::int AS c FROM bookings WHERE place_id=$1 AND date=$2 GROUP BY status', [place.id,date])).rows : db.prepare('SELECT status, COUNT(*) AS c FROM bookings WHERE place_id = ? AND date = ? GROUP BY status').all(place.id, date);
+  const c = Object.fromEntries(rows.map(r => [r.status, Number(r.c)]));
+  const av = await availability(place, date, nowParts());
   return { counts: { total: (c.waiting || 0) + (c.done || 0) + (c.cancelled || 0), waiting: c.waiting || 0, done: c.done || 0, cancelled: c.cancelled || 0 }, closed: av.closed, slots: av.slots.map(s => ({ start: s.start, end: s.end, used: s.capacity - s.free, capacity: s.capacity })) };
 }, true);
 
@@ -388,11 +501,12 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x'); const pathname = decodeURIComponent(url.pathname);
     if (pathname.startsWith('/api/')) {
+      await ensurePg();
       const r = routes.find(r => r.method === req.method && r.re.test(pathname));
       if (!r) throw new HttpError(404, 'غير موجود');
       if (r.admin && !isAdmin(req)) throw new HttpError(401, 'سجّل دخول الأول');
       const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {};
-      const out = r.fn({ req, res, url, body, match: pathname.match(r.re), ip: clientIp(req) });
+      const out = await r.fn({ req, res, url, body, match: pathname.match(r.re), ip: clientIp(req) });
       if (out && out.__raw !== undefined) {
         res.writeHead(200, { ...SEC, 'Content-Type': out.type, 'Cache-Control': 'no-store', ...(out.headers || {}) }); return res.end(out.__raw);
       }
